@@ -4,8 +4,8 @@ const MODES = [['team','Takım'],['winner','Kazanan'],['order','Sıra'],['pair',
 const NEEDS_PEOPLE = { team:2, winner:1, order:2, pair:2, gift:3, task:1, wheel:2 };
 const TEAMS = [['Kırmızı','#e5383b'],['Mavi','#1d7cf2'],['Yeşil','#1fa866'],['Sarı','#f4b400'],['Mor','#8b4fd9'],['Turuncu','#f77f00'],['Pembe','#e857a0'],['Turkuaz','#12b5b0']];
 const DEFAULTS = {
-  people: [], rules: [], mode: 'team', lists: [], history: [],
-  opts: { teamBy:'count', teamCount:2, teamSize:5, balance:false, teamNames:'', winners:1, reserves:0, remove:false, tasks:'', min:1, max:100, count:1, unique:true, dice:2 },
+  people: [], rules: [], mode: 'team', lists: [], history: [], order: MODES.map(m => m[0]), hidden: [],
+  opts: { teamBy:'count', teamCount:2, teamSize:5, balance:false, captains:false, teamNames:'', winners:1, reserves:0, remove:false, tasks:'', min:1, max:100, count:1, unique:true, dice:2 },
   settings: { theme:'blue', sound:true, anim:'normal', confetti:true, keep:true }
 };
 
@@ -37,7 +37,12 @@ function clean(d) {
   if (Array.isArray(d.lists)) s.lists = d.lists.filter(l => l && Array.isArray(l.people)).map(l => ({ id: str(l.id).replace(/\W/g, '') || uid(), name: str(l.name), people: l.people.filter(p => p && str(p.name).trim()).map(person), rules: Array.isArray(l.rules) ? l.rules.map(r => ({ a: str(r.a), b: str(r.b), type: r.type === 'together' ? 'together' : 'apart' })) : [] }));
   if (Array.isArray(d.history)) s.history = d.history.filter(h => h && h.res && typeof h.res === 'object').map(h => ({ id: str(h.id).replace(/\W/g, '') || uid(), t: +h.t || Date.now(), fav: !!h.fav, res: h.res }));
   if (MODES.some(m => m[0] === d.mode)) s.mode = d.mode;
+  if (Array.isArray(d.order)) s.order = [...new Set([...d.order.filter(id => s.order.includes(id)), ...s.order])];
+  if (Array.isArray(d.hidden)) s.hidden = s.order.filter(id => d.hidden.includes(id)).slice(0, s.order.length - 1);
   for (const k of ['opts', 'settings']) for (const f in s[k]) if (typeof d[k]?.[f] === typeof s[k][f]) s[k][f] = d[k][f];
+  // eski sürümden kalan kaptanlar varsa seçenek açık gelsin
+  if (typeof d.opts?.captains !== 'boolean') s.opts.captains = s.people.some(p => p.cap);
+  if (s.hidden.includes(s.mode)) s.mode = s.order.find(id => !s.hidden.includes(id));
   return s;
 }
 let S;
@@ -59,7 +64,7 @@ function toast(msg, undo) {
 }
 function sheet(html, bind) {
   const el = $('#sheet');
-  el.innerHTML = `<div>${html}</div>`; el.hidden = false;
+  el.innerHTML = `<div class="${el.hidden ? 'enter' : ''}">${html}</div>`; el.hidden = false;
   el.onclick = e => { if (e.target === el) closeSheet(); };
   bind?.(el);
 }
@@ -82,15 +87,15 @@ function render() {
 
 function drawView() {
   const m = S.mode, o = S.opts, on = active();
-  let html = `<h1>Kura</h1><div class="modes">${MODES.map(([id, n]) => `<button class="${id === m ? 'on' : ''}" data-mode="${id}">${n}</button>`).join('')}</div>`;
+  let html = `<h1>Kura</h1><div class="modes">${S.order.filter(id => !S.hidden.includes(id)).map(id => `<button class="${id === m ? 'on' : ''}" data-mode="${id}">${modeName(id)}</button>`).join('')}<button class="edit" data-act="order">Sırala</button></div>`;
 
   if (NEEDS_PEOPLE[m]) {
     const all = S.people.length && on.length === S.people.length;
     html += `<section class="slip">
       <form id="add" class="row"><input class="field" name="names" aria-label="İsim ekle" autocomplete="off" autocapitalize="words" enterkeyhint="done"><button class="btn key">Ekle</button></form>
-      <div class="chips">${S.people.map(p => `<span class="chip ${p.on ? 'on' : ''}"><button data-person="${p.id}" aria-pressed="${p.on}">${esc(p.name)}${p.cap && m === 'team' ? '<small>K</small>' : ''}${o.balance && m === 'team' ? `<small>${p.power}</small>` : ''}</button><button class="more" data-edit="${p.id}" aria-label="${esc(p.name)} düzenle">⋯</button></span>`).join('')}</div>
+      <div class="chips">${S.people.map(p => `<span class="chip ${p.on ? 'on' : ''}"><button data-person="${p.id}" aria-pressed="${p.on}">${esc(p.name)}${p.cap && o.captains && m === 'team' ? '<small>K</small>' : ''}${o.balance && m === 'team' ? `<small>${p.power}</small>` : ''}</button><button class="more" data-edit="${p.id}" aria-label="${esc(p.name)} düzenle">⋯</button></span>`).join('')}</div>
       <div class="row between" style="margin-top:12px"><b>${on.length} kişi</b><span>
-        <button class="link" data-act="bulk">Toplu ekle</button>
+        <button class="link" data-act="transfer">Liste aktar</button>
         ${S.people.length ? `<button class="link" data-act="all">${all ? 'Hiçbiri' : 'Tümü'}</button><button class="link" data-act="savelist">Kaydet</button><button class="link" data-act="clear">Temizle</button>` : ''}
       </span></div></section>`;
   }
@@ -100,9 +105,7 @@ function drawView() {
     body = seg('opts','teamBy','Bölme şekli',[['count','Takım sayısı'],['size','Kişi sayısı']])
       + (o.teamBy === 'count' ? stepper('teamCount','Takım') : stepper('teamSize','Takım başı kişi'))
       + (on.length >= 2 ? `<div class="opt"><span class="muted">Dağılım</span><span class="muted">${sizes(on.length).join(' + ')}</span></div>` : '')
-      + toggle('opts','balance','Güce göre dengele')
-      + `<div class="opt"><span>Birlikte / ayrı kuralları</span><button class="btn" data-act="rules">${S.rules.length || 'Ekle'}</button></div>`
-      + `<div class="opt"><input class="field" data-opt="teamNames" value="${esc(o.teamNames)}" aria-label="Takım adları" placeholder="Takım adları, virgülle"></div>`;
+      + `<button class="opt wide" data-act="team"><span>Takım ayarları<em>${teamSummary()}</em></span><i class="chev"></i></button>`;
   }
   if (m === 'winner') body = stepper('winners','Kazanan') + stepper('reserves','Yedek') + toggle('opts','remove','Kazananı listeden çıkar');
   if (m === 'task') body = `<h2>Görevler</h2><textarea class="field" data-opt="tasks" aria-label="Görevler, her satıra bir tane">${esc(o.tasks)}</textarea>`;
@@ -118,10 +121,10 @@ function drawView() {
 }
 
 function listsView() {
-  return `<h1>Listeler</h1>` + (S.lists.length ? S.lists.map(l => `<section class="slip">
+  return `<h1>Listeler</h1><button class="btn key block" data-act="newlist">Yeni liste</button>` + (S.lists.length ? S.lists.map(l => `<section class="slip">
     <h2>${esc(l.name)}</h2><p class="muted">${l.people.length} kişi: ${esc(l.people.map(p => p.name).join(', '))}</p>
-    <div class="row" style="margin-top:12px"><button class="btn key" data-load="${l.id}">Yükle</button><button class="btn" data-update="${l.id}">Güncelle</button><button class="btn" data-rename="${l.id}">Adı değiştir</button><button class="btn bad" data-dellist="${l.id}">Sil</button></div></section>`).join('')
-    : `<div class="empty"><p>Kayıtlı liste yok.</p><p>Çek ekranında isimleri ekleyip “Kaydet”e dokun.</p></div>`);
+    <div class="row" style="margin-top:12px"><button class="btn key" data-load="${l.id}">Kuraya aktar</button><button class="btn" data-editlist="${l.id}">Düzenle</button><button class="btn bad" data-dellist="${l.id}">Sil</button></div></section>`).join('')
+    : `<div class="empty"><p>Kayıtlı liste yok.</p></div>`);
 }
 
 const modeName = id => MODES.find(m => m[0] === id)?.[1] || 'Kura';
@@ -144,6 +147,7 @@ function settingsView() {
     ${seg('settings','theme','Tema',[['blue','Mavi'],['night','Gece'],['light','Açık']])}
     ${seg('settings','anim','Animasyon',[['normal','Normal'],['fast','Hızlı'],['off','Kapalı']])}
     ${toggle('settings','sound','Ses')}${toggle('settings','confetti','Konfeti')}${toggle('settings','keep','Geçmişe kaydet')}
+  <button class="opt wide" data-act="order"><span>Mod sırası</span><i class="chev"></i></button>
   </section><section class="slip"><h2>Yedek</h2><div class="row"><button class="btn key" data-act="export">Yedekle</button>
     <label class="btn">İçe aktar<input type="file" id="import" accept=".json,application/json" hidden></label></div></section>`;
 }
@@ -166,7 +170,7 @@ function makeTeams(people) {
   const groups = new Map();
   people.forEach(p => { const g = find(p.id); groups.set(g, [...(groups.get(g) || []), p]); });
   const apart = rules.filter(r => r.type === 'apart').map(r => [r.a, r.b]);
-  const caps = people.filter(p => p.cap);
+  const caps = S.opts.captains ? people.filter(p => p.cap) : [];
   if (caps.length > k) return { error: `${caps.length} kaptan var ama ${k} takım kurulacak` };
   caps.forEach((a, i) => caps.slice(i + 1).forEach(b => apart.push([a.id, b.id])));
   const clash = (team, group) => group.some(p => team.some(q => apart.some(([a, b]) => (a === p.id && b === q.id) || (b === p.id && a === q.id))));
@@ -198,7 +202,7 @@ function makeTeams(people) {
   return { mode:'team', balance, teams: best.map((tm, i) => ({
     name: names[i] || (colors[i % colors.length][0] + (i >= colors.length ? ' 2' : '')),
     color: colors[i % colors.length][1],
-    members: shuffle(tm).sort((a, b) => b.cap - a.cap).map(p => ({ name: p.name, power: p.power, cap: p.cap }))
+    members: shuffle(tm).map(p => ({ name: p.name, power: p.power, cap: S.opts.captains && p.cap })).sort((a, b) => b.cap - a.cap)
   })) };
 }
 
@@ -274,13 +278,16 @@ const fanfare = () => [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.22, i * 
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const motion = () => reduced() ? 'off' : S.settings.anim;
 
+let confettiRun = 0;
+function stopConfetti() { confettiRun++; const c = $('#fx'); c.getContext('2d').clearRect(0, 0, c.width, c.height); }
 function confetti() {
   if (!S.settings.confetti || motion() === 'off') return;
   const c = $('#fx'), x = c.getContext('2d');
   c.width = innerWidth; c.height = innerHeight;
   const bits = Array.from({ length: 140 }, () => ({ x: Math.random() * c.width, y: -Math.random() * c.height * .6, vx: Math.random() * 3 - 1.5, vy: 2 + Math.random() * 4, r: Math.random() * 6, c: TEAMS[rnd(TEAMS.length)][1] }));
-  const start = performance.now();
+  const start = performance.now(), run = ++confettiRun;
   (function frame(now) {
+    if (run !== confettiRun) return;
     x.clearRect(0, 0, c.width, c.height);
     if (now - start > 2500) return;
     bits.forEach(b => { b.x += b.vx; b.y += b.vy; b.r += .12; x.fillStyle = b.c; x.fillRect(b.x, b.y, 9, 9 * Math.abs(Math.cos(b.r)) + 1); });
@@ -289,14 +296,14 @@ function confetti() {
 }
 
 /* ---------- sahne ---------- */
-let timers = [], current = null, picked = null, removed = [];
+let timers = [], current = null, picked = null;
 const later = (fn, ms) => timers.push(setTimeout(fn, ms));
 function openStage(html) {
-  timers.forEach(clearTimeout); timers = [];
+  timers.forEach(clearTimeout); timers = []; stopConfetti();
   const st = $('#stage'); st.innerHTML = `<div>${html}</div>`; st.hidden = false; st.scrollTop = 0;
   return st;
 }
-function closeStage() { timers.forEach(clearTimeout); timers = []; $('#stage').hidden = true; current = null; picked = null; render(); }
+function closeStage() { timers.forEach(clearTimeout); timers = []; stopConfetti(); $('#stage').hidden = true; current = null; picked = null; render(); }
 
 function record(res) {
   if (!S.settings.keep) return null;
@@ -309,21 +316,98 @@ function go() {
   if (S.mode === 'wheel') return showWheel();
   const res = compute();
   if (res.error) return toast(res.error);
+  const pool = active().map(p => p.name);
   const entry = record(res);
-  removed = [];
   if (res.mode === 'winner' && S.opts.remove) {
-    S.people.forEach(p => { if (p.on && res.winners.includes(p.name)) { p.on = false; removed.push(p.id); } });
+    S.people.forEach(p => { if (p.on && res.winners.includes(p.name)) p.on = false; });
     save();
   }
   current = { res, entry }; picked = null;
   if (res.mode === 'coin' || res.mode === 'dice' || motion() === 'off') return showResult(true);
-  const n = Math.min(14, Math.max(7, active().length));
-  const v = () => `${(Math.random() * 220 - 110) | 0}px`, a = () => `${(Math.random() * 80 - 40) | 0}deg`;
-  const total = motion() === 'fast' ? 500 : 1500;
-  const st = openStage(`<div class="bag">${Array.from({ length: n }, (_, i) => `<i style="--x1:${v()};--y1:${v()};--x2:${v()};--y2:${v()};--r1:${a()};--r2:${a()};animation-delay:-${i * 90}ms"></i>`).join('')}</div><p class="big">Karıştırılıyor</p>`);
-  st.firstChild.onclick = () => showResult(true);
-  for (let t = 0; t < total; t += 130) later(() => beep(220 + rnd(300), .04), t);
-  later(() => showResult(true), total);
+  mixScene(res.mode === 'number' ? res.nums.map(() => '?') : pool, motion() === 'fast' ? 1100 : 3000);
+}
+
+// Kağıtlar dağınık durur, girdaba kapılıp döner, ortada toplanıp patlar.
+function mixScene(names, total) {
+  const st = openStage(`<canvas class="mix"></canvas><p class="big mixlabel">Karıştırılıyor</p>`);
+  const cv = $('canvas', st), x = cv.getContext('2d'), dpr = Math.min(devicePixelRatio || 1, 3);
+  const W = cv.clientWidth, H = cv.clientHeight, cx = W / 2, cy = H / 2;
+  cv.width = W * dpr; cv.height = H * dpr; x.scale(dpr, dpr);
+  const n = Math.min(24, Math.max(12, names.length));
+  const R = Math.min(W * .4, H * .36);
+  const slips = Array.from({ length: n }, (_, i) => ({
+    name: names[i % names.length], color: TEAMS[i % TEAMS.length][1],
+    a: i / n * Math.PI * 2, r: R * (.45 + .55 * ((i * 7) % n) / n), phase: Math.random() * 6,
+    sx: 50 + Math.random() * (W - 100), sy: 30 + Math.random() * (H - 60)
+  }));
+  const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  let done = false;
+  const finish = () => { if (done) return; done = true; showResult(true); };
+  st.firstChild.onclick = finish;
+  later(finish, total);
+  for (let k = 0; k < 16; k++) later(() => beep(260 + k * 38, .04), total * .8 * Math.sqrt(k / 16));
+  const start = performance.now();
+  (function frame(now) {
+    if (done || !st.contains(cv) || st.hidden) return;
+    const t = Math.min(1, (now - start) / total);
+    x.clearRect(0, 0, W, H);
+    const gather = ease(Math.min(1, t / .28));           // girdaba giriş
+    const spin = Math.pow(t, 2.2) * 26;                   // giderek hızlanır
+    const squeeze = t < .72 ? 1 : 1 - ease(Math.min(1, (t - .72) / .2));
+    const burst = Math.max(0, (t - .9) / .1);
+    const glow = x.createRadialGradient(cx, cy, 0, cx, cy, R * (1.1 + burst));
+    glow.addColorStop(0, `rgba(255,197,49,${.15 + t * .55})`); glow.addColorStop(1, 'rgba(255,197,49,0)');
+    x.fillStyle = glow; x.fillRect(0, 0, W, H);
+    slips.forEach(s => {
+      const ang = s.a + spin, rad = s.r * (squeeze + burst * 2.6);
+      const px = s.sx + (cx + Math.cos(ang) * rad - s.sx) * gather;
+      const py = s.sy + (cy + Math.sin(ang) * rad * .8 - s.sy) * gather;
+      const flip = Math.cos(t * 17 + s.phase);
+      x.save(); x.translate(px, py);
+      x.rotate(Math.sin(t * 9 + s.phase) * .35 + gather * Math.sin(ang) * .3);
+      x.scale(Math.max(.08, Math.abs(flip)) , 1);
+      x.globalAlpha = 1 - burst;
+      x.shadowColor = 'rgba(0,0,0,.3)'; x.shadowBlur = 10; x.shadowOffsetY = 4;
+      x.fillStyle = flip > 0 ? '#fbfcff' : '#cfd6f6';
+      x.beginPath(); x.moveTo(-38, -19); x.lineTo(24, -19); x.lineTo(38, -5); x.lineTo(38, 19); x.lineTo(-38, 19); x.closePath(); x.fill();
+      x.shadowColor = 'transparent';
+      x.fillStyle = s.color; x.fillRect(-38, -19, 7, 38);
+      if (flip > 0) {
+        x.fillStyle = '#141a45'; x.font = '700 14px -apple-system,system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+        x.fillText(s.name.length > 8 ? s.name.slice(0, 7) + '…' : s.name, 3, 1);
+      }
+      x.restore();
+    });
+    if (burst) { x.beginPath(); x.arc(cx, cy, burst * Math.max(W, H), 0, Math.PI * 2); x.fillStyle = `rgba(255,255,255,${.55 * (1 - burst)})`; x.fill(); }
+    requestAnimationFrame(frame);
+  })(start);
+}
+
+// küpte her yüzün öne gelmesi için gereken dönüş [x, y]
+const FACE = { 1:[0,0], 2:[-90,0], 3:[0,-90], 4:[0,90], 5:[90,0], 6:[0,180] };
+const DOTS = { 1:[5], 2:[3,7], 3:[3,5,7], 4:[1,3,7,9], 5:[1,3,5,7,9], 6:[1,3,4,6,7,9] };
+const cube = v => `<div class="cubebox"><div class="cube" data-v="${v}" style="transform:rotateX(${FACE[v][0]}deg) rotateY(${FACE[v][1]}deg)" role="img" aria-label="${v}">${[1,2,3,4,5,6].map(f => `<div class="face f${f}">${Array.from({ length: 9 }, (_, k) => DOTS[f].includes(k + 1) ? '<i></i>' : '<span></span>').join('')}</div>`).join('')}</div><div class="shadow"></div></div>`;
+
+// Zar ve para: sonuç yazıları animasyon bitene kadar gizli kalır
+function throwAnim(r) {
+  const st = $('#stage'), speed = motion() === 'fast' ? .5 : 1;
+  const reveal = () => { st.querySelectorAll('.later').forEach(e => e.classList.remove('later')); fanfare(); confetti(); };
+  let longest = 0;
+  if (r.mode === 'coin') {
+    longest = 2200 * speed;
+    const end = (r.side === 'Tura' ? 180 : 0) + 360 * 7;
+    $('.coin3', st).animate([{ transform:'rotateX(0deg)' }, { transform:`rotateX(${end}deg)` }], { duration: longest, easing:'cubic-bezier(.2,.65,.25,1)', fill:'both' });
+    $('.toss', st).animate([{ transform:'translateY(60px) scale(.8)' }, { transform:'translateY(-90px) scale(1.15)', offset:.42, easing:'cubic-bezier(.5,0,.8,.5)' }, { transform:'translateY(0) scale(1)', offset:.82, easing:'ease-out' }, { transform:'translateY(-18px)', offset:.91, easing:'ease-in' }, { transform:'translateY(0)' }], { duration: longest, easing:'ease-out' });
+  } else {
+    st.querySelectorAll('.cube').forEach((c, i) => {
+      const [fx, fy] = FACE[c.dataset.v], dur = (1900 + i * 180) * speed;
+      longest = Math.max(longest, dur);
+      c.animate([{ transform:`rotateX(${fx - 1080 - rnd(180)}deg) rotateY(${fy - 720 - rnd(180)}deg) rotateZ(${rnd(360) - 180}deg)` }, { transform:`rotateX(${fx}deg) rotateY(${fy}deg) rotateZ(0deg)` }], { duration: dur, easing:'cubic-bezier(.15,.7,.25,1)' });
+      c.parentElement.animate([{ transform:`translate(${(i % 2 ? 1 : -1) * 120}px,-240px)` }, { transform:'translate(0,30px)', offset:.4, easing:'ease-out' }, { transform:'translate(0,-55px)', offset:.6, easing:'ease-in' }, { transform:'translate(0,10px)', offset:.76, easing:'ease-out' }, { transform:'translate(0,-12px)', offset:.87, easing:'ease-in' }, { transform:'translate(0,0)' }], { duration: dur, easing:'ease-in' });
+    });
+  }
+  for (let k = 0; k < 12; k++) later(() => beep(r.mode === 'coin' ? 1200 + rnd(400) : 160 + rnd(120), .03), longest * .75 * Math.pow(k / 12, 1.5));
+  later(reveal, longest);
 }
 
 function actions(extra = '') {
@@ -339,6 +423,7 @@ function showResult(fresh) {
   const gap = motion() === 'fast' ? 40 : 130;
   let i = 0;
   const d = () => anim ? `style="animation-delay:${i++ * gap}ms"` : '';
+  const tossed = anim && (r.mode === 'coin' || r.mode === 'dice'), hide = tossed ? 'later' : '';
   const cls = anim ? 'deal' : '';
   const slipLine = (lead, text) => `<div class="slip rank ${cls}" ${d()}><b>${lead}</b><span>${text}</span></div>`;
   let html = '';
@@ -355,19 +440,17 @@ function showResult(fresh) {
   if (r.mode === 'task') html = `<h1>Görevler</h1>` + r.got.map(g => `<div class="slip ${cls}" ${d()}><h2>${esc(g.name)}</h2><p>${g.tasks.map(esc).join(', ') || 'Boşta'}</p></div>`).join('');
   if (r.mode === 'wheel') html = `<h1>Çark</h1><div class="slip big">${esc(r.pick)}</div>`;
   if (r.mode === 'number') html = `<h1>Sayı</h1>` + (r.nums.length === 1 ? `<div class="slip huge ${cls}">${r.nums[0]}</div>` : `<div class="slip big ${cls}">${r.nums.map(Number).join(', ')}</div>`);
-  if (r.mode === 'coin') html = `<div class="coin ${anim ? 'spin' : ''}">${esc(r.side)}</div>`;
+  if (r.mode === 'coin') html = `<h1>Yazı tura</h1><div class="toss"><div class="coin3" style="transform:rotateX(${r.side === 'Tura' ? 180 : 0}deg)"><div class="side">Yazı</div><div class="side back">Tura</div></div></div><p class="huge ${hide}" aria-live="polite">${r.side === 'Tura' ? 'Tura' : 'Yazı'}</p>`;
   if (r.mode === 'dice') {
-    const dots = { 1:[5], 2:[3,7], 3:[3,5,7], 4:[1,3,7,9], 5:[1,3,5,7,9], 6:[1,3,4,6,7,9] };
-    html = `<h1>Zar</h1><div class="dice">${r.dice.map(n => `<div class="die ${cls}" ${d()} role="img" aria-label="${+n}">${Array.from({ length: 9 }, (_, k) => dots[n]?.includes(k + 1) ? '<i></i>' : '<span></span>').join('')}</div>`).join('')}</div><p class="huge">${r.dice.reduce((a, b) => a + +b, 0)}</p>`;
+    const vals = r.dice.map(v => Math.min(6, Math.max(1, v | 0)));
+    html = `<h1>Zar</h1><div class="dice">${vals.map(cube).join('')}</div><p class="huge ${hide}" aria-live="polite">${vals.reduce((a, b) => a + b, 0)}</p>`;
   }
   if (r.mode === 'gift') return showGift();
 
   const again = old ? '' : `<button class="btn key" data-res="again">Tekrar çek</button>`;
   openStage(html + actions(again));
-  if (fresh) {
-    const wait = r.mode === 'coin' && anim ? 1100 : 0;
-    later(() => { fanfare(); confetti(); }, wait);
-  }
+  if (tossed) throwAnim(r);
+  else if (fresh) { fanfare(); confetti(); }
 }
 
 // Gizli çekiliş: telefon elden ele gezer, herkes yalnızca kendi sonucunu görür
@@ -478,7 +561,7 @@ function toImage(r) {
 /* ---------- pencereler ---------- */
 function addNames(text) {
   let added = 0, dup = 0;
-  text.split(/[\n,;]+/).map(s => s.replace(/^\s*\d+[.)-]\s*/, '').trim().slice(0, 40)).filter(Boolean).forEach(name => {
+  parseNames(text).forEach(name => {
     const found = S.people.find(p => fold(p.name) === fold(name));
     if (found) { found.on = true; dup++; }
     else { S.people.push({ id: uid(), name, on: true, power: 3, cap: false }); added++; }
@@ -487,15 +570,19 @@ function addNames(text) {
   if (dup && !added) toast('Bu isim zaten listede');
 }
 
+const teamSummary = () => [S.opts.balance && 'Güç', S.opts.captains && 'Kaptan', S.rules.length && `${S.rules.length} kural`, S.opts.teamNames.trim() && 'Adlar'].filter(Boolean).join(', ');
+
+const powerSeg = p => `<div class="seg">${[1,2,3,4,5].map(n => `<button data-pow="${n}" data-id="${p.id}" class="${p.power === n ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+
 function editPerson(id) {
-  const p = S.people.find(q => q.id === id);
+  const p = S.people.find(q => q.id === id), team = S.mode === 'team';
   sheet(`<h2>Kişi</h2><input class="field" id="pname" style="width:100%" value="${esc(p.name)}" aria-label="İsim">
-    <div class="opt"><span>Güç</span><div class="seg">${[1,2,3,4,5].map(n => `<button data-pow="${n}" class="${p.power === n ? 'on' : ''}">${n}</button>`).join('')}</div></div>
-    <div class="opt"><span>Kaptan</span><button class="sw ${p.cap ? 'on' : ''}" id="pcap" role="switch" aria-checked="${p.cap}" aria-label="Kaptan"></button></div>
-    <div class="row between"><button class="btn bad" id="pdel">Sil</button><button class="btn key" id="pok">Kaydet</button></div>`, el => {
+    ${team && S.opts.balance ? `<div class="opt"><span>Güç</span>${powerSeg(p)}</div>` : ''}
+    ${team && S.opts.captains ? `<div class="opt"><span>Kaptan</span><button class="sw ${p.cap ? 'on' : ''}" id="pcap" role="switch" aria-checked="${p.cap}" aria-label="Kaptan"></button></div>` : ''}
+    <div class="row between" style="margin-top:14px"><button class="btn bad" id="pdel">Sil</button><button class="btn key" id="pok">Kaydet</button></div>`, el => {
     let power = p.power, cap = p.cap;
     el.querySelectorAll('[data-pow]').forEach(b => b.onclick = () => { power = +b.dataset.pow; el.querySelectorAll('[data-pow]').forEach(q => q.classList.toggle('on', q === b)); });
-    $('#pcap', el).onclick = e => { cap = !cap; e.target.classList.toggle('on', cap); e.target.setAttribute('aria-checked', cap); };
+    if ($('#pcap', el)) $('#pcap', el).onclick = e => { cap = !cap; e.target.classList.toggle('on', cap); e.target.setAttribute('aria-checked', cap); };
     $('#pok', el).onclick = () => {
       const name = $('#pname', el).value.trim().slice(0, 40);
       if (!name) return toast('İsim boş olamaz');
@@ -510,22 +597,116 @@ function editPerson(id) {
   });
 }
 
-function editRules() {
-  const name = id => esc(S.people.find(p => p.id === id)?.name || '?');
+// Güç, kaptan, kurallar ve takım adları tek pencerede
+function teamSheet() {
+  const keep = $('#sheet').hidden ? 0 : $('#sheet>div').scrollTop;
+  const on = active(), name = id => esc(S.people.find(p => p.id === id)?.name || '?');
   const options = S.people.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  sheet(`<h2>Kurallar</h2>${S.rules.map((r, i) => `<div class="opt"><span>${name(r.a)} ve ${name(r.b)}: <b>${r.type === 'apart' ? 'ayrı' : 'birlikte'}</b></span><button class="btn bad" data-delrule="${i}">Sil</button></div>`).join('')}
-    ${S.people.length > 1 ? `<div class="row" style="margin:12px 0"><select class="field" id="ra" aria-label="Birinci kişi">${options}</select><select class="field" id="rb" aria-label="İkinci kişi">${options}</select></div>
-    <div class="row"><button class="btn" data-rule="together">Birlikte olsun</button><button class="btn" data-rule="apart">Ayrı olsun</button></div>` : '<p class="muted">Önce en az iki kişi ekle.</p>'}
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn key" id="rok">Tamam</button></div>`, el => {
+  const none = '<p class="muted">Önce isim ekle.</p>';
+  sheet(`<h2>Takım ayarları</h2>
+    ${toggle('opts','balance','Güce göre dengele')}
+    ${S.opts.balance ? (on.length ? on.map(p => `<div class="opt sub"><span>${esc(p.name)}</span>${powerSeg(p)}</div>`).join('') : none) : ''}
+    ${toggle('opts','captains','Kaptanlar ayrı takımlara')}
+    ${S.opts.captains ? (on.length ? `<div class="chips pad">${on.map(p => `<span class="chip ${p.cap ? 'on' : ''}"><button data-cap="${p.id}" aria-pressed="${p.cap}">${esc(p.name)}</button></span>`).join('')}</div>` : none) : ''}
+    <h3>Birlikte / ayrı</h3>
+    ${S.rules.map((r, i) => `<div class="opt sub"><span>${name(r.a)} ve ${name(r.b)}: <b>${r.type === 'apart' ? 'ayrı' : 'birlikte'}</b></span><button class="btn bad" data-delrule="${i}">Sil</button></div>`).join('')}
+    ${S.people.length > 1 ? `<div class="row" style="margin-bottom:8px"><select class="field" id="ra" aria-label="Birinci kişi">${options}</select><select class="field" id="rb" aria-label="İkinci kişi">${options}</select></div>
+    <div class="row"><button class="btn" data-rule="together">Birlikte olsun</button><button class="btn" data-rule="apart">Ayrı olsun</button></div>` : none}
+    <h3>Takım adları</h3><input class="field" style="width:100%" data-opt="teamNames" value="${esc(S.opts.teamNames)}" aria-label="Takım adları, virgülle">
+    <button class="btn key block" id="rok" style="margin:14px 0 0">Tamam</button>`, el => {
+    $('#sheet>div').scrollTop = keep;
     if ($('#rb', el)) $('#rb', el).selectedIndex = 1;
+    const again = () => { save(); teamSheet(); };
+    el.onclick = e => { if (e.target === el) { closeSheet(); render(); } };
     $('#rok', el).onclick = () => { closeSheet(); render(); };
-    el.querySelectorAll('[data-delrule]').forEach(b => b.onclick = () => { S.rules.splice(+b.dataset.delrule, 1); save(); editRules(); });
+    el.querySelectorAll('[data-toggle]').forEach(b => b.onclick = e => { e.stopPropagation(); const k = b.dataset.toggle.split('.')[1]; S.opts[k] = !S.opts[k]; again(); });
+    el.querySelectorAll('[data-pow]').forEach(b => b.onclick = () => { S.people.find(p => p.id === b.dataset.id).power = +b.dataset.pow; again(); });
+    el.querySelectorAll('[data-cap]').forEach(b => b.onclick = e => { e.stopPropagation(); const p = S.people.find(q => q.id === b.dataset.cap); p.cap = !p.cap; again(); });
+    el.querySelectorAll('[data-delrule]').forEach(b => b.onclick = e => { e.stopPropagation(); S.rules.splice(+b.dataset.delrule, 1); again(); });
     el.querySelectorAll('[data-rule]').forEach(b => b.onclick = () => {
       const a = $('#ra', el).value, c = $('#rb', el).value;
       if (a === c) return toast('İki farklı kişi seç');
       S.rules = S.rules.filter(r => !((r.a === a && r.b === c) || (r.a === c && r.b === a)));
-      S.rules.push({ a, b: c, type: b.dataset.rule }); save(); editRules();
+      S.rules.push({ a, b: c, type: b.dataset.rule }); again();
     });
+  });
+}
+
+function orderSheet() {
+  const keep = $('#sheet').hidden ? 0 : $('#sheet>div').scrollTop;
+  sheet(`<h2>Mod sırası</h2>${S.order.map((id, i) => `<div class="opt sub"><button class="sw ${S.hidden.includes(id) ? '' : 'on'}" role="switch" aria-checked="${!S.hidden.includes(id)}" aria-label="${modeName(id)} görünsün" data-show="${id}"></button><span class="grow">${modeName(id)}</span>
+    <div class="step"><button data-move="${i}" data-d="-1" aria-label="${modeName(id)} yukarı" ${i ? '' : 'disabled'}>↑</button><button data-move="${i}" data-d="1" aria-label="${modeName(id)} aşağı" ${i < S.order.length - 1 ? '' : 'disabled'}>↓</button></div></div>`).join('')}
+    <button class="btn key block" id="ook" style="margin:14px 0 0">Tamam</button>`, el => {
+    $('#sheet>div').scrollTop = keep;
+    const again = () => { save(); render(); orderSheet(); };
+    el.onclick = e => { if (e.target === el) closeSheet(); };
+    $('#ook', el).onclick = closeSheet;
+    el.querySelectorAll('[data-move]').forEach(b => b.onclick = e => {
+      e.stopPropagation();
+      const i = +b.dataset.move, j = i + +b.dataset.d;
+      [S.order[i], S.order[j]] = [S.order[j], S.order[i]]; again();
+    });
+    el.querySelectorAll('[data-show]').forEach(b => b.onclick = e => {
+      e.stopPropagation();
+      const id = b.dataset.show;
+      if (S.hidden.includes(id)) S.hidden = S.hidden.filter(h => h !== id);
+      else if (S.hidden.length < S.order.length - 1) S.hidden.push(id);
+      else return toast('En az bir mod açık kalmalı');
+      if (S.hidden.includes(S.mode)) S.mode = S.order.find(m => !S.hidden.includes(m));
+      again();
+    });
+  });
+}
+
+const parseNames = text => text.split(/[\n,;]+/).map(s => s.replace(/^\s*\d+[.)-]\s*/, '').trim().slice(0, 40)).filter(Boolean)
+  .filter((n, i, a) => a.findIndex(m => fold(m) === fold(n)) === i);
+
+function listSheet(list) {
+  sheet(`<h2>${list ? 'Listeyi düzenle' : 'Yeni liste'}</h2>
+    <input class="field" id="lname" style="width:100%;margin-bottom:8px" value="${esc(list?.name || '')}" placeholder="Liste adı" aria-label="Liste adı">
+    <textarea class="field" id="lnames" rows="8" placeholder="Her satıra bir isim" aria-label="İsimler">${esc(list?.people.map(p => p.name).join('\n') || '')}</textarea>
+    <div class="row between" style="margin-top:12px"><button class="btn" id="lno">Vazgeç</button><button class="btn key" id="lok">Kaydet</button></div>`, el => {
+    $('#lno', el).onclick = closeSheet;
+    $('#lok', el).onclick = () => {
+      const name = $('#lname', el).value.trim().slice(0, 60), names = parseNames($('#lnames', el).value);
+      if (!name) return toast('Liste adı yaz');
+      if (!names.length) return toast('En az bir isim yaz');
+      // var olan kişilerin güç ve kaptan bilgisi korunur
+      const people = names.map(n => list?.people.find(p => fold(p.name) === fold(n)) || { id: uid(), name: n, on: true, power: 3, cap: false });
+      const ids = new Set(people.map(p => p.id));
+      if (list) Object.assign(list, { name, people, rules: (list.rules || []).filter(r => ids.has(r.a) && ids.has(r.b)) });
+      else S.lists.unshift({ id: uid(), name, people, rules: [] });
+      save(); closeSheet(); render(); toast('Liste kaydedildi');
+    };
+  });
+}
+
+function loadList(id) {
+  const l = S.lists.find(q => q.id === id), old = snapshot();
+  S.people = structuredClone(l.people); S.rules = structuredClone(l.rules || []);
+  if (S.people.some(p => p.cap)) S.opts.captains = true;
+  tab = 'draw'; if (!NEEDS_PEOPLE[S.mode]) S.mode = 'team';
+  save(); closeSheet(); render();
+  toast(`${l.name} aktarıldı`, () => Object.assign(S, old));
+}
+
+// Kayıtlı listeden, panodan ya da dosyadan isim al
+function transferSheet() {
+  sheet(`<h2>Liste aktar</h2>
+    ${S.lists.map(l => `<button class="opt wide" data-pick="${l.id}"><span>${esc(l.name)}<em>${l.people.length} kişi</em></span><i class="chev"></i></button>`).join('')}
+    <div class="row" style="margin-top:12px"><button class="btn key" id="paste">Panodan yapıştır</button><button class="btn" id="type">Yazarak ekle</button><label class="btn">Dosyadan<input type="file" id="txt" accept=".txt,.csv,text/plain,text/csv" hidden></label></div>`, el => {
+    const take = text => {
+      const n = parseNames(text).length;
+      if (!n) return toast('Aktarılacak isim bulunamadı');
+      closeSheet(); addNames(text); toast(`${n} isim aktarıldı`);
+    };
+    el.querySelectorAll('[data-pick]').forEach(b => b.onclick = e => { e.stopPropagation(); loadList(b.dataset.pick); });
+    $('#type', el).onclick = e => { e.stopPropagation(); ask('Toplu ekle', '', addNames, true); };
+    $('#paste', el).onclick = async () => {
+      try { take(await navigator.clipboard.readText()); }
+      catch { ask('Buraya yapıştır', '', take, true); }
+    };
+    $('#txt', el).onchange = async e => take(await e.target.files[0].text());
   });
 }
 
@@ -544,11 +725,13 @@ const snapshot = () => ({ people: structuredClone(S.people), rules: structuredCl
 /* ---------- olaylar ---------- */
 const ACTS = {
   go,
-  bulk: () => ask('Toplu ekle', '', addNames, true),
+  transfer: transferSheet,
+  newlist: () => listSheet(),
+  order: orderSheet,
   all: () => { const v = active().length !== S.people.length; S.people.forEach(p => p.on = v); save(); render(); },
   clear: () => { const old = snapshot(); S.people = []; S.rules = []; save(); render(); toast('Liste temizlendi', () => Object.assign(S, old)); },
   savelist: () => ask('Liste adı', '', name => { S.lists.unshift({ id: uid(), name: name.slice(0, 60), ...snapshot() }); save(); toast('Liste kaydedildi'); }),
-  rules: editRules,
+  team: teamSheet,
   clearhist: () => { const old = S.history; S.history = old.filter(h => h.fav); save(); render(); toast('Geçmiş temizlendi, yıldızlılar kaldı', () => S.history = old); },
   export: () => {
     const file = new File([JSON.stringify(S)], `kura-yedek-${new Date().toLocaleDateString('sv')}.json`, { type:'application/json' });
@@ -559,7 +742,10 @@ const ACTS = {
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   const d = b.dataset;
-  if (d.tab) { tab = d.tab; render(); scrollTo(0, 0); }
+  if (d.tab) {
+    tab = d.tab; render(); scrollTo(0, 0);
+    const v = $('#view'); v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter');
+  }
   else if (d.mode) { S.mode = d.mode; save(); render(); }
   else if (d.act) ACTS[d.act]();
   else if (d.person) { const p = S.people.find(q => q.id === d.person); p.on = !p.on; save(); render(); }
@@ -571,17 +757,8 @@ document.addEventListener('click', e => {
   }
   else if (d.toggle) { const [g, k] = d.toggle.split('.'); S[g][k] = !S[g][k]; save(); render(); }
   else if (d.seg) { const [g, k] = d.seg.split('.'); S[g][k] = d.v; save(); render(); }
-  else if (d.load) {
-    const l = S.lists.find(q => q.id === d.load), old = snapshot();
-    S.people = structuredClone(l.people); S.rules = structuredClone(l.rules || []); tab = 'draw'; save(); render();
-    toast(`${l.name} yüklendi`, () => Object.assign(S, old));
-  }
-  else if (d.update) {
-    const l = S.lists.find(q => q.id === d.update), old = structuredClone(l);
-    if (!S.people.length) return toast('Çek ekranındaki liste boş');
-    Object.assign(l, snapshot()); save(); render(); toast('Ekrandaki isimlerle güncellendi', () => Object.assign(l, old));
-  }
-  else if (d.rename) { const l = S.lists.find(q => q.id === d.rename); ask('Liste adı', l.name, v => { l.name = v.slice(0, 60); save(); render(); }); }
+  else if (d.load) loadList(d.load);
+  else if (d.editlist) listSheet(S.lists.find(q => q.id === d.editlist));
   else if (d.dellist) { const old = S.lists; S.lists = old.filter(q => q.id !== d.dellist); save(); render(); toast('Liste silindi', () => S.lists = old); }
   else if (d.open) {
     const entry = S.history.find(h => h.id === d.open);
